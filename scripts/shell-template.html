@@ -10,8 +10,10 @@
 <!-- NS3D loader shell: tiny page (a few KB) + resumable game.js download.
      Rationale: some Iranian mobile ISPs (MCI/Hamrahe Aval) kill large HTTP
      responses mid-stream. A 2.8MB single-file index.html never arrives; this
-     shell does, then game.js is fetched with HTTP Range resume + retries so
-     every cut connection continues from where it stopped. -->
+     shell does, then game.js is fetched with adaptive 12KB..1MB HTTP-Range
+     windows + per-read stall timeouts, so cuts and silent stalls always
+     continue from the last received byte. If the origin ignores Range
+     (2 strikes) it fails over to the github.io mirror, which honors Range. -->
 <style>
   html, body { margin: 0; padding: 0; background: #171410; overflow: hidden; height: 100%; }
   #ns-boot { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
@@ -51,34 +53,84 @@
     });
   }
 
-  // Download url, resuming with HTTP Range after every mid-stream cut.
-  // badAttempts counts CONSECUTIVE rounds with zero progress; any progress
-  // resets it, so a flaky network that cuts every 64KB still finishes.
+  // resolve with the next chunk, or reject after ms of silence (stall watchdog)
+  function readWithTimeout(reader, ms, ctl) {
+    return new Promise(function (resolve, reject) {
+      var done = false;
+      var t = setTimeout(function () {
+        if (done) return;
+        done = true;
+        try { ctl.abort(); } catch (e) {}
+        reject(new Error('read timeout'));
+      }, ms);
+      reader.read().then(function (r) {
+        if (done) return;
+        done = true;
+        clearTimeout(t);
+        resolve(r);
+      }).catch(function (e) {
+        if (done) return;
+        done = true;
+        clearTimeout(t);
+        reject(e);
+      });
+    });
+  }
+
+  // Download url in adaptive Range windows (12KB..1MB). Any progress resets
+  // the failure counter; MAX_BAD consecutive zero-progress rounds bail out.
+  // Two 200-answers to ranged requests mean the origin cannot resume -> the
+  // caller fails over to the mirror (which honors Range).
   async function fetchResumable(url) {
-    var parts = [], got = 0, total = 0, bad = 0, MAX_BAD = 30;
+    var parts = [], got = 0, total = 0, bad = 0, rangeIgnored = 0, MAX_BAD = 10;
+    var win = 32768, MINW = 12288, MAXW = 1048576;
     for (;;) {
       var fatal = null, startGot = got;
+      var ctl = new AbortController();
+      var timer = null;
       try {
-        var headers = got ? { Range: 'bytes=' + got + '-' } : {};
-        var res = await fetch(url, { headers: headers });
+        var headers = {};
+        if (got > 0 || total > 0) {
+          var end = total ? Math.min(got + win - 1, total - 1) : got + win - 1;
+          headers.Range = 'bytes=' + got + '-' + end;
+        }
+        timer = setTimeout(function () { try { ctl.abort(); } catch (e) {} }, 9000);
+        var res = await fetch(url, { headers: headers, signal: ctl.signal });
+        clearTimeout(timer); timer = null;
+        var expect = 0;
         if (res.status === 206) {
           total = parseInt((res.headers.get('content-range') || '').split('/')[1], 10) || total;
+          expect = parseInt(String(headers.Range).split('-')[1], 10) - got + 1;
         } else if (res.status === 200) {
-          if (got) { parts = []; got = 0; } // server ignored Range — restart
+          if (headers.Range) {
+            rangeIgnored++;
+            if (rangeIgnored >= 2) throw new Error('origin does not support resume');
+          }
+          if (got) { parts = []; got = 0; } // un-ranged 200 while resuming: restart
           total = parseInt(res.headers.get('content-length'), 10) || 0;
         } else {
           throw new Error('HTTP ' + res.status);
         }
         if (!res.body) throw new Error('no stream body');
         var reader = res.body.getReader();
+        var roundBytes = 0;
         for (;;) {
-          var chunk = await reader.read();
+          var chunk = await readWithTimeout(reader, 9000, ctl);
           if (chunk.done) break;
           parts.push(chunk.value);
           got += chunk.value.length;
+          roundBytes += chunk.value.length;
           if (total) progress(got / total);
         }
-      } catch (e) { fatal = e; }
+        if (expect && roundBytes >= expect) win = Math.min(win * 2, MAXW);
+        else win = Math.max(MINW, (win / 2) | 0);
+      } catch (e) {
+        if (timer) clearTimeout(timer);
+        try { ctl.abort(); } catch (_e) {}
+        if (e && /resume/.test(e.message || '')) throw e;
+        fatal = e;
+        win = Math.max(MINW, (win / 2) | 0);
+      }
       if (got > startGot) bad = 0; else bad++;
       if (got > 0 && total && got >= total) break;
       if (!fatal && !total && got > 0) break;
