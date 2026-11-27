@@ -36,14 +36,17 @@ jobs:
           HASH=$(sha256sum dist/index.html | cut -d' ' -f1)
           cp dist/index.html /tmp/index.html
           cp dist/neon-strike.html /tmp/neon-strike.html
+          cp dist/game.js /tmp/game.js
 
           git checkout gh-pages
           cp /tmp/index.html index.html
+          cp /tmp/game.js game.js
           mkdir -p dist
           cp /tmp/index.html dist/index.html
           cp /tmp/neon-strike.html dist/neon-strike.html
+          cp /tmp/game.js dist/game.js
 
-          git add index.html dist/index.html dist/neon-strike.html
+          git add index.html game.js dist/index.html dist/neon-strike.html dist/game.js
           if git diff --cached --quiet; then
             echo "Mirror already up to date ($HASH) - nothing to do."
           else

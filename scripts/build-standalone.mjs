@@ -1,7 +1,14 @@
-// Builds a single self-contained HTML file: dist/index.html (+ dist/neon-strike.html)
-// Upload this one file to Cloudflare Pages (or any static host) and you're done.
-// The soldier avatar GLB is embedded as base64 on globalThis.__NS_SOLDIER_GLB__.
+// Builds the deployable game artifacts into ./dist:
+//   index.html       — tiny loader shell (a few KB): shows the LOADING screen,
+//                      then downloads game.js with HTTP-Range resume + retries.
+//                      Why: some Iranian mobile ISPs (MCI/Hamrahe Aval) kill
+//                      large HTTP responses mid-stream, so a 2.8MB single-file
+//                      index.html never arrives; a small shell always does.
+//   game.js          — the actual game bundle (fonts + GLB + JS), URL-versioned
+//                      by content hash (?v=<sha256>) so it caches immutably.
+//   neon-strike.html — classic single-file build (offline APK / file:// use).
 import * as esbuild from 'esbuild';
+import { createHash } from 'crypto';
 import { mkdirSync, writeFileSync, readFileSync } from 'fs';
 import { dirname, join } from 'path';
 import { fileURLToPath } from 'url';
@@ -20,9 +27,10 @@ const result = await esbuild.build({
   logLevel: 'info',
 });
 
-let js = result.outputFiles[0].text;
-// guard against accidental </script> termination inside inline JS
-js = js.replace(/<\/script/gi, '<\\/script');
+const jsRaw = result.outputFiles[0].text;
+// guard against accidental </script> termination inside INLINE html js
+// (game.js is a real external file and keeps the unescaped source)
+const jsEsc = jsRaw.replace(/<\/script/gi, '<\\/script');
 
 // embed the soldier avatar (base64) so the single file stays fully self-contained
 let soldierEmbed = '';
@@ -53,6 +61,35 @@ try {
   console.warn('  scripts/fonts-inline.css missing — falling back to Google Fonts <link>');
 }
 
+const outDir = join(root, 'dist');
+mkdirSync(outDir, { recursive: true });
+
+// 1) game.js — font injection + soldier GLB + bundle (raw, unescaped JS).
+//    standalone.ts boots immediately when injected after DOMContentLoaded.
+const fontsCss = (() => {
+  try {
+    const css = readFileSync(join(root, 'scripts', 'fonts-inline.css'), 'utf8');
+    console.log('  fonts inlined from scripts/fonts-inline.css');
+    return css;
+  } catch {
+    console.warn('  scripts/fonts-inline.css missing — the game falls back to system fonts');
+    return '';
+  }
+})();
+const fontInject = fontsCss
+  ? `(function(){try{var css=${JSON.stringify(fontsCss)};var st=document.createElement("style");st.textContent=css;document.head.appendChild(st)}catch(e){}})();\n`
+  : '';
+const gameJs = fontInject + soldierEmbed + jsRaw + '\n';
+const gameJsPath = join(outDir, 'game.js');
+writeFileSync(gameJsPath, gameJs);
+
+// 2) index.html — loader shell (Range-resume download of game.js)
+let shell = readFileSync(join(root, 'scripts', 'shell-template.html'), 'utf8');
+const hash = createHash('sha256').update(gameJs).digest('hex').slice(0, 12);
+shell = shell.replace('__GAME_HASH__', hash);
+writeFileSync(join(outDir, 'index.html'), shell);
+
+// 3) neon-strike.html — classic single-file build (offline APK / file:// use)
 const html = `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -73,17 +110,14 @@ ${fontsInline}
 <div id="ns-boot">LOADING DESERT STRIKE…</div>
 <script>
 ${soldierEmbed}
-${js}
+${jsEsc}
 </script>
 </body>
 </html>
 `;
-
-const outDir = join(root, 'dist');
-mkdirSync(outDir, { recursive: true });
 const outPath = join(outDir, 'neon-strike.html');
 writeFileSync(outPath, html);
-// Cloudflare Pages / any static host serves index.html at the site root,
-// so dist/ is committed with BOTH names (zero-build deploy).
-writeFileSync(join(outDir, 'index.html'), html);
-console.log(`✔ Built ${outPath} + index.html (${(html.length / 1024 / 1024).toFixed(2)} MB)`);
+
+console.log(`✔ Built dist/game.js (${(gameJs.length / 1024 / 1024).toFixed(2)} MB, ?v=${hash})`);
+console.log(`✔ Built dist/index.html loader shell (${(shell.length / 1024).toFixed(1)} KB)`);
+console.log(`✔ Built dist/neon-strike.html single-file (${(html.length / 1024 / 1024).toFixed(2)} MB)`);

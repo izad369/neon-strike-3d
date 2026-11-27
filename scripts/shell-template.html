@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+<title>DESERT STRIKE 3D — Online & Offline Military FPS</title>
+<meta name="description" content="Desert military arena FPS. Play offline vs bots or host peer-to-peer online matches." />
+<meta name="theme-color" content="#171410" />
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' rx='18' fill='%23171410'/><path d='M28 22 L50 50 L28 78' stroke='%23d6b96a' stroke-width='10' fill='none' stroke-linecap='round' stroke-linejoin='round'/><path d='M56 22 L78 50 L56 78' stroke='%237d8f4e' stroke-width='10' fill='none' stroke-linecap='round' stroke-linejoin='round'/></svg>" />
+<!-- NS3D loader shell: tiny page (a few KB) + resumable game.js download.
+     Rationale: some Iranian mobile ISPs (MCI/Hamrahe Aval) kill large HTTP
+     responses mid-stream. A 2.8MB single-file index.html never arrives; this
+     shell does, then game.js is fetched with HTTP Range resume + retries so
+     every cut connection continues from where it stopped. -->
+<style>
+  html, body { margin: 0; padding: 0; background: #171410; overflow: hidden; height: 100%; }
+  #ns-boot { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 14px; font-family: 'Black Ops One', 'Segoe UI', sans-serif; color: #cdb27a; letter-spacing: 5px; font-size: 15px;
+    z-index: 1; text-align: center; padding: 0 18px; }
+  #ns-bar { width: min(300px, 72vw); height: 3px; background: #2a241c; border-radius: 3px; overflow: hidden; }
+  #ns-fill { height: 100%; width: 0%; background: linear-gradient(90deg,#8a6d2f,#d6b96a); transition: width .25s ease; }
+</style>
+</head>
+<body>
+<div id="ns-boot"><div id="ns-msg">LOADING DESERT STRIKE…</div><div id="ns-bar"><div id="ns-fill"></div></div></div>
+<script>
+(function () {
+  'use strict';
+  var msg = document.getElementById('ns-msg');
+  var fill = document.getElementById('ns-fill');
+  var boot = document.getElementById('ns-boot');
+  var GAME_JS = 'game.js?v=__GAME_HASH__';
+  var MIRROR = 'https://izad369.github.io/neon-strike-3d/';
+  var onMirror = location.host.indexOf('github.io') !== -1;
+  var triedMirror = false;
+  try { triedMirror = !!sessionStorage.getItem('nsMirrorTried'); } catch (e) {}
+
+  function setMsg(t) { msg.textContent = t; }
+  function progress(p) {
+    fill.style.width = Math.max(2, Math.round(p * 100)) + '%';
+    setMsg('LOADING DESERT STRIKE… ' + Math.round(p * 100) + '%');
+  }
+  function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+  function blobText(b) {
+    if (b.text) return b.text();
+    return new Promise(function (res, rej) {
+      var fr = new FileReader();
+      fr.onload = function () { res(fr.result); };
+      fr.onerror = rej;
+      fr.readAsText(b);
+    });
+  }
+
+  // Download url, resuming with HTTP Range after every mid-stream cut.
+  // badAttempts counts CONSECUTIVE rounds with zero progress; any progress
+  // resets it, so a flaky network that cuts every 64KB still finishes.
+  async function fetchResumable(url) {
+    var parts = [], got = 0, total = 0, bad = 0, MAX_BAD = 30;
+    for (;;) {
+      var fatal = null, startGot = got;
+      try {
+        var headers = got ? { Range: 'bytes=' + got + '-' } : {};
+        var res = await fetch(url, { headers: headers });
+        if (res.status === 206) {
+          total = parseInt((res.headers.get('content-range') || '').split('/')[1], 10) || total;
+        } else if (res.status === 200) {
+          if (got) { parts = []; got = 0; } // server ignored Range — restart
+          total = parseInt(res.headers.get('content-length'), 10) || 0;
+        } else {
+          throw new Error('HTTP ' + res.status);
+        }
+        if (!res.body) throw new Error('no stream body');
+        var reader = res.body.getReader();
+        for (;;) {
+          var chunk = await reader.read();
+          if (chunk.done) break;
+          parts.push(chunk.value);
+          got += chunk.value.length;
+          if (total) progress(got / total);
+        }
+      } catch (e) { fatal = e; }
+      if (got > startGot) bad = 0; else bad++;
+      if (got > 0 && total && got >= total) break;
+      if (!fatal && !total && got > 0) break;
+      if (bad >= MAX_BAD) throw (fatal || new Error('download stalled'));
+      setMsg('CONNECTION LOST — RESUMING ' + Math.round(got / 1024) + 'KB' + (total ? '/' + Math.round(total / 1024) + 'KB' : '') + ' …');
+      await sleep(Math.min(400 + 300 * bad, 2500));
+    }
+    if (total && got < total) throw new Error('incomplete ' + got + '/' + total);
+    return blobText(new Blob(parts));
+  }
+
+  function fail() {
+    if (!onMirror && !triedMirror) {
+      try { sessionStorage.setItem('nsMirrorTried', '1'); } catch (e) {}
+      setMsg('SWITCHING TO MIRROR…');
+      location.replace(MIRROR);
+      return;
+    }
+    setMsg('DOWNLOAD FAILED — TAP HERE TO RETRY');
+    boot.style.cursor = 'pointer';
+    boot.addEventListener('click', function () { location.reload(); });
+  }
+
+  fetchResumable(GAME_JS).then(function (code) {
+    progress(1);
+    setMsg('STARTING…');
+    var s = document.createElement('script');
+    s.textContent = code;
+    document.body.appendChild(s);
+  }).catch(fail);
+})();
+</script>
+</body>
+</html>
