@@ -1,8 +1,10 @@
 // DESERT STRIKE 3D - all CSS (injected from JS so the game is fully self-contained)
+// Fonts ('Black Ops One', 'Rajdhani') are declared globally via @font-face in
+// the build template (scripts/fonts-inline.css, inlined as base64 data URIs) —
+// no Google Fonts @import: mobile ISPs in Iran blackhole fonts.googleapis.com
+// and a pending import would leave the HUD styling hanging.
 export function injectStyles() {
   const css = `
-@import url('https://fonts.googleapis.com/css2?family=Black+Ops+One&family=Rajdhani:wght@500;600;700&display=swap');
-
 .ns-root, .ns-root *, .ns-menu, .ns-menu *, .ns-scroll-nav, .ns-scroll-nav * { box-sizing: border-box; margin: 0; padding: 0; }
 .ns-root {
   position: fixed; inset: 0; overflow: hidden; background: #171410;

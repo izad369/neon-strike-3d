@@ -35,6 +35,24 @@ try {
   console.warn('  public/soldier.glb not found — avatars fall back to blocky soldiers');
 }
 
+// Fonts are embedded as base64 data URIs (see scripts/fonts-inline.css).
+// Rationale: mobile ISPs in Iran (e.g. Hamrahe Aval) blackhole fonts.googleapis.com,
+// and a pending render-blocking <link> stylesheet keeps the inline game script from
+// ever running -> the page stays on the static LOADING div forever. Inlining makes
+// the single file 100% self-contained (also fixes the Android APK/WebView case).
+let fontsInline = '';
+try {
+  fontsInline = '<style>\n' + readFileSync(join(root, 'scripts', 'fonts-inline.css'), 'utf8') + '</style>';
+  console.log('  fonts inlined from scripts/fonts-inline.css');
+} catch {
+  fontsInline = [
+    '<link rel="preconnect" href="https://fonts.googleapis.com" />',
+    '<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />',
+    '<link href="https://fonts.googleapis.com/css2?family=Black+Ops+One&family=Rajdhani:wght@500;600;700&display=swap" rel="stylesheet" />',
+  ].join('\n');
+  console.warn('  scripts/fonts-inline.css missing — falling back to Google Fonts <link>');
+}
+
 const html = `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -43,9 +61,7 @@ const html = `<!DOCTYPE html>
 <title>DESERT STRIKE 3D — Online & Offline Military FPS</title>
 <meta name="description" content="Desert military arena FPS. Play offline vs bots or host peer-to-peer online matches. Single file, no server needed." />
 <meta name="theme-color" content="#171410" />
-<link rel="preconnect" href="https://fonts.googleapis.com" />
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-<link href="https://fonts.googleapis.com/css2?family=Black+Ops+One&family=Rajdhani:wght@500;600;700&display=swap" rel="stylesheet" />
+${fontsInline}
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' rx='18' fill='%23171410'/><path d='M28 22 L50 50 L28 78' stroke='%23d6b96a' stroke-width='10' fill='none' stroke-linecap='round' stroke-linejoin='round'/><path d='M56 22 L78 50 L56 78' stroke='%237d8f4e' stroke-width='10' fill='none' stroke-linecap='round' stroke-linejoin='round'/></svg>" />
 <style>
   html, body { margin: 0; padding: 0; background: #171410; overflow: hidden; height: 100%; }

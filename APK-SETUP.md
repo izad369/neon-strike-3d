@@ -1,3 +1,5 @@
+> ✅ **وضعیت (v4.1):** فونت‌های گوگل حالا داخل خود فایل بازی جاسازی شده‌اند (بدون هیچ درخواست خارجی). علت: اینترنت موبایل همراه اول (و برخی اپراتورها) به `fonts.googleapis.com` وصل نمی‌شود و چون لینک CSS فونت قبل از اسکریپت بازی است، صفحه تا ابد روی «LOADING DESERT STRIKE…» می‌ماند. از این به بعد صفحه ۱۰۰٪ سلف‌کانتین است.
+>
 > ✅ **وضعیت (v4.0):** هر سه فیکس این سند حالا خودم روی APK اعمال و منتشر شده — [`DesertStrike3D-Local-v4.0.apk`](https://github.com/izad369/neon-strike-3d/releases/download/v4.0-local/DesertStrike3D-Local-v4.0.apk). این سند فقط به‌عنوان مرجع فنی می‌ماند.
 
 # راهنمای ساخت درست APK (نسخهٔ اندروید بازی Desert Strike 3D)
@@ -101,8 +103,10 @@ override fun onBackPressed() {
 ### راه اول (ساده‌تر و توصیه‌شده) — لود از سرور:
 
 ```kotlin
-webView.loadUrl("https://neon-strike-3d.rezaei-reza1092.workers.dev/")
+webView.loadUrl("https://desertstrike.dpdns.org/")   // دامنه اختصاصی، بدون فیلتر
 ```
+
+(نسخه‌های قبلی اینجا `neon-strike-3d.rezaei-reza1092.workers.dev` داشتند که در ایران فیلتر است — اگر APK قبلاً با آن URL بیلد شده، همین یک خط را عوض کن و دوباره APK بساز.)
 
 مزیت: بازی همیشه آخرین نسخه است (v3.10+)، آفلاین هم سرویس‌ورکر صفحات
 پایه را کش می‌کند، و localStorage بین وب و APK یکی می‌ماند.
@@ -130,16 +134,15 @@ webView.loadUrl("https://appassets.androidplatform.net/assets/index.html")
 
 ## ۴) نکتهٔ شبکهٔ ایران + میرور
 
-- دامنهٔ `workers.dev` در ایران فیلتر است. تا وقتی دامنهٔ اختصاصی به Worker
-  وصل نشده، APK/مرورگر می‌تواند بازی را از میرور گیت‌هاب باز کند و فقط
-  سیگنالینگ را با پارامتر `?signal=` به یک آدرس باز هدایت کند:
+- دامنهٔ `workers.dev` در ایران فیلتر است. راه اصلی بازی در ایران: دامنهٔ اختصاصی `https://desertstrike.dpdns.org/` (به Worker وصل شده).
+- اگر روزی آن هم باز نشد، بازی از میرور گیت‌هاب باز می‌شود و فقط سیگنالینگ با پارامتر `?signal=` به یک آدرس باز هدایت می‌شود:
 
 ```
-https://izad369.github.io/neon-strike-3d/?signal=https://<آدرس-باز-ورکر>
+https://izad369.github.io/neon-strike-3d/?signal=https://desertstrike.dpdns.org
 ```
 
 - این تنظیم یک بار در localStorage ذخیره می‌شود و بعدی لازم نیست.
-- وقتی دامنهٔ اختصاصی وصل شد دیگر هیچ تنظیمی لازم نیست؛ همه‌چیز same-origin است.
+- فونت‌ها از v4.1 داخل فایل جاسازی شده‌اند؛ WebView/APK دیگر هیچ درخواستی به Google Fonts نمی‌زند و مشکل «فقط صفحهٔ لودینگ» روی همراه اول حل است.
 
 ---
 
