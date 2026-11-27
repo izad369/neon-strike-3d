@@ -1,0 +1,53 @@
+name: Sync gh-pages mirror
+
+# The GitHub Pages mirror (https://izad369.github.io/neon-strike-3d/) is the
+# Iran-accessible entry point: workers.dev is SNI-filtered there, github.io is
+# not. Every time the prebuilt bundle in dist/ changes on main, copy it to the
+# gh-pages branch so the mirror never serves a stale build again.
+#
+# Verified 2026-11-27: izad369.github.io => HTTP 200 from 4 Iranian
+# check-host.net nodes (Tehran / Isfahan / Shiraz); workers.dev => timeout.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'dist/**'
+      - '.github/workflows/sync-mirror.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout (all branches)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Copy latest build onto gh-pages
+        run: |
+          git config user.name  "ns3d-mirror-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          HASH=$(sha256sum dist/index.html | cut -d' ' -f1)
+          cp dist/index.html /tmp/index.html
+          cp dist/neon-strike.html /tmp/neon-strike.html
+
+          git checkout gh-pages
+          cp /tmp/index.html index.html
+          mkdir -p dist
+          cp /tmp/index.html dist/index.html
+          cp /tmp/neon-strike.html dist/neon-strike.html
+
+          git add index.html dist/index.html dist/neon-strike.html
+          if git diff --cached --quiet; then
+            echo "Mirror already up to date ($HASH) - nothing to do."
+          else
+            git commit -m "mirror sync: latest build from main (${HASH:0:12})"
+            git push origin gh-pages
+            echo "Mirror updated to $HASH"
+          fi
