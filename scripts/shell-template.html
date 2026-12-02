@@ -7,13 +7,14 @@
 <meta name="description" content="Desert military arena FPS. Play offline vs bots or host peer-to-peer online matches." />
 <meta name="theme-color" content="#171410" />
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' rx='18' fill='%23171410'/><path d='M28 22 L50 50 L28 78' stroke='%23d6b96a' stroke-width='10' fill='none' stroke-linecap='round' stroke-linejoin='round'/><path d='M56 22 L78 50 L56 78' stroke='%237d8f4e' stroke-width='10' fill='none' stroke-linecap='round' stroke-linejoin='round'/></svg>" />
-<!-- NS3D loader shell: tiny page (a few KB) + resumable game.js download.
+<!-- NS3D loader shell: tiny page + chunked game download.
      Rationale: some Iranian mobile ISPs (MCI/Hamrahe Aval) kill large HTTP
-     responses mid-stream. A 2.8MB single-file index.html never arrives; this
-     shell does, then game.js is fetched with adaptive 12KB..1MB HTTP-Range
-     windows + per-read stall timeouts, so cuts and silent stalls always
-     continue from the last received byte. If the origin ignores Range
-     (2 strikes) it fails over to the github.io mirror, which honors Range. -->
+     responses mid-stream (~50-60KB) AND their transparent proxy strips Range
+     headers and Content-Length, so resumable single-stream downloads can
+     never work there. Instead the game is split into 32KB part files that
+     each arrive like this shell does: downloaded 6 at a time, retried
+     individually with cache-busters, size-validated against the manifest,
+     and assembled in order. No Range, no content-length dependency. -->
 <style>
   html, body { margin: 0; padding: 0; background: #171410; overflow: hidden; height: 100%; }
   #ns-boot { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
@@ -31,11 +32,15 @@
   var msg = document.getElementById('ns-msg');
   var fill = document.getElementById('ns-fill');
   var boot = document.getElementById('ns-boot');
-  var GAME_JS = 'game.js?v=__GAME_HASH__';
+  var COUNT = __PART_COUNT__;
+  var SIZES = __PART_SIZES__;
+  var TOTAL = __TOTAL_BYTES__;
+  var BASE = 'parts/__GAME_HASH__/p';
   var MIRROR = 'https://izad369.github.io/neon-strike-3d/';
   var onMirror = location.host.indexOf('github.io') !== -1;
   var triedMirror = false;
   try { triedMirror = !!sessionStorage.getItem('nsMirrorTried'); } catch (e) {}
+  var bustSeq = 0;
 
   function setMsg(t) { msg.textContent = t; }
   function progress(p) {
@@ -43,6 +48,7 @@
     setMsg('LOADING DESERT STRIKE… ' + Math.round(p * 100) + '%');
   }
   function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+  function pad(n) { var s = String(n); while (s.length < 3) s = '0' + s; return s; }
   function blobText(b) {
     if (b.text) return b.text();
     return new Promise(function (res, rej) {
@@ -52,94 +58,113 @@
       fr.readAsText(b);
     });
   }
+  function concat(chunks, len) {
+    var out = new Uint8Array(len), off = 0;
+    for (var i = 0; i < chunks.length; i++) { out.set(chunks[i], off); off += chunks[i].length; }
+    return out;
+  }
 
-  // resolve with the next chunk, or reject after ms of silence (stall watchdog)
-  function readWithTimeout(reader, ms, ctl) {
+  // read a response body to completion; reject after 9s without data
+  function readAll(reader, ctl) {
     return new Promise(function (resolve, reject) {
-      var done = false;
-      var t = setTimeout(function () {
-        if (done) return;
-        done = true;
-        try { ctl.abort(); } catch (e) {}
-        reject(new Error('read timeout'));
-      }, ms);
-      reader.read().then(function (r) {
-        if (done) return;
-        done = true;
-        clearTimeout(t);
-        resolve(r);
-      }).catch(function (e) {
-        if (done) return;
-        done = true;
-        clearTimeout(t);
-        reject(e);
-      });
+      var chunks = [], len = 0, finished = false;
+      function step() {
+        var t = setTimeout(function () {
+          if (finished) return;
+          finished = true;
+          try { ctl.abort(); } catch (e) {}
+          reject(new Error('stall'));
+        }, 9000);
+        reader.read().then(function (r) {
+          clearTimeout(t);
+          if (finished) return;
+          if (r.done) { finished = true; resolve(concat(chunks, len)); return; }
+          chunks.push(r.value);
+          len += r.value.length;
+          step();
+        }).catch(function (e) {
+          clearTimeout(t);
+          if (finished) return;
+          finished = true;
+          reject(e);
+        });
+      }
+      step();
     });
   }
 
-  // Download url in adaptive Range windows (12KB..1MB). Any progress resets
-  // the failure counter; MAX_BAD consecutive zero-progress rounds bail out.
-  // Two 200-answers to ranged requests mean the origin cannot resume -> the
-  // caller fails over to the mirror (which honors Range).
-  async function fetchResumable(url) {
-    var parts = [], got = 0, total = 0, bad = 0, rangeIgnored = 0, MAX_BAD = 10;
-    var win = 32768, MINW = 12288, MAXW = 1048576;
-    for (;;) {
-      var fatal = null, startGot = got;
-      var ctl = new AbortController();
-      var timer = null;
-      try {
-        var headers = {};
-        if (got > 0 || total > 0) {
-          var end = total ? Math.min(got + win - 1, total - 1) : got + win - 1;
-          headers.Range = 'bytes=' + got + '-' + end;
-        }
-        timer = setTimeout(function () { try { ctl.abort(); } catch (e) {} }, 9000);
-        var res = await fetch(url, { headers: headers, signal: ctl.signal });
-        clearTimeout(timer); timer = null;
-        var expect = 0;
-        if (res.status === 206) {
-          total = parseInt((res.headers.get('content-range') || '').split('/')[1], 10) || total;
-          expect = parseInt(String(headers.Range).split('-')[1], 10) - got + 1;
-        } else if (res.status === 200) {
-          if (headers.Range) {
-            rangeIgnored++;
-            if (rangeIgnored >= 2) throw new Error('origin does not support resume');
-          }
-          if (got) { parts = []; got = 0; } // un-ranged 200 while resuming: restart
-          total = parseInt(res.headers.get('content-length'), 10) || 0;
-        } else {
-          throw new Error('HTTP ' + res.status);
-        }
-        if (!res.body) throw new Error('no stream body');
-        var reader = res.body.getReader();
-        var roundBytes = 0;
-        for (;;) {
-          var chunk = await readWithTimeout(reader, 9000, ctl);
-          if (chunk.done) break;
-          parts.push(chunk.value);
-          got += chunk.value.length;
-          roundBytes += chunk.value.length;
-          if (total) progress(got / total);
-        }
-        if (expect && roundBytes >= expect) win = Math.min(win * 2, MAXW);
-        else win = Math.max(MINW, (win / 2) | 0);
-      } catch (e) {
-        if (timer) clearTimeout(timer);
-        try { ctl.abort(); } catch (_e) {}
-        if (e && /resume/.test(e.message || '')) throw e;
-        fatal = e;
-        win = Math.max(MINW, (win / 2) | 0);
+  // fetch part i, retrying up to 8 times; every retry after the first uses a
+  // unique cache-buster so a poisoned proxy cache cannot win twice
+  function fetchPart(i) {
+    return new Promise(function (resolve, reject) {
+      var attempt = 0, MAX = 8;
+      function go() {
+        attempt++;
+        if (attempt > MAX) { reject(new Error('part ' + i + ' unreachable')); return; }
+        var ctl = new AbortController();
+        var url = BASE + pad(i) + (attempt > 1 ? '?a=' + (++bustSeq) : '');
+        var timer = setTimeout(function () { try { ctl.abort(); } catch (e) {} }, 9000);
+        fetch(url, { signal: ctl.signal }).then(function (res) {
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          if (!res.body) throw new Error('no body');
+          return readAll(res.body.getReader(), ctl);
+        }).then(function (buf) {
+          clearTimeout(timer);
+          if (buf.length !== SIZES[i]) throw new Error('bad size ' + buf.length);
+          resolve(buf);
+        }).catch(function () {
+          clearTimeout(timer);
+          try { ctl.abort(); } catch (_e) {}
+          sleep(Math.min(300 * attempt, 2000)).then(go);
+        });
       }
-      if (got > startGot) bad = 0; else bad++;
-      if (got > 0 && total && got >= total) break;
-      if (!fatal && !total && got > 0) break;
-      if (bad >= MAX_BAD) throw (fatal || new Error('download stalled'));
-      setMsg('CONNECTION LOST — RESUMING ' + Math.round(got / 1024) + 'KB' + (total ? '/' + Math.round(total / 1024) + 'KB' : '') + ' …');
-      await sleep(Math.min(400 + 300 * bad, 2500));
-    }
-    if (total && got < total) throw new Error('incomplete ' + got + '/' + total);
-    return blobText(new Blob(parts));
+      go();
+    });
+  }
+
+  // 6 downloads in flight; resolve when every part is in place
+  function loadAll() {
+    return new Promise(function (resolve, reject) {
+      var next = 0, done = 0, failed = false, active = 0;
+      var results = new Array(COUNT);
+      function pump() {
+        if (failed) return;
+        if (done === COUNT) { resolve(results); return; }
+        while (active < 6 && next < COUNT) {
+          (function (i) {
+            active++;
+            fetchPart(i).then(function (buf) {
+              active--;
+              if (failed) return;
+              results[i] = buf;
+              done++;
+              progress(done / COUNT);
+              pump();
+            }).catch(function (e) {
+              active--;
+              if (failed) return;
+              failed = true;
+              reject(e);
+            });
+          })(next++);
+        }
+      }
+      pump();
+    });
+  }
+
+  function run() {
+    return loadAll().then(function (parts) {
+      var total = 0;
+      for (var i = 0; i < parts.length; i++) total += parts[i].length;
+      if (total !== TOTAL) throw new Error('size mismatch ' + total);
+      return blobText(new Blob(parts));
+    }).then(function (code) {
+      if (!/^\(function\(\)\{try\{var css=/.test(code) || code.indexOf('__NS_SOLDIER_GLB__') === -1) {
+        throw new Error('corrupt bundle');
+      }
+      return code;
+    });
   }
 
   function fail() {
@@ -154,13 +179,14 @@
     boot.addEventListener('click', function () { location.reload(); });
   }
 
-  fetchResumable(GAME_JS).then(function (code) {
-    progress(1);
-    setMsg('STARTING…');
-    var s = document.createElement('script');
-    s.textContent = code;
-    document.body.appendChild(s);
-  }).catch(fail);
+  run().catch(function () { return run(); }).catch(function () { return run(); })
+    .then(function (code) {
+      progress(1);
+      setMsg('STARTING…');
+      var s = document.createElement('script');
+      s.textContent = code;
+      document.body.appendChild(s);
+    }).catch(fail);
 })();
 </script>
 </body>

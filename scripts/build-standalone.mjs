@@ -9,7 +9,7 @@
 //   neon-strike.html — classic single-file build (offline APK / file:// use).
 import * as esbuild from 'esbuild';
 import { createHash } from 'crypto';
-import { mkdirSync, writeFileSync, readFileSync } from 'fs';
+import { mkdirSync, writeFileSync, readFileSync, rmSync } from 'fs';
 import { dirname, join } from 'path';
 import { fileURLToPath } from 'url';
 
@@ -83,9 +83,27 @@ const gameJs = fontInject + soldierEmbed + jsRaw + '\n';
 const gameJsPath = join(outDir, 'game.js');
 writeFileSync(gameJsPath, gameJs);
 
-// 2) index.html — loader shell (Range-resume download of game.js)
+// 2) index.html — loader shell + 32KB part files. Iranian mobile ISPs cut
+//    large responses AND strip Range/Content-Length, so the shell downloads
+//    game.js as many small part files (parts/<hash>/pNNN) instead.
 let shell = readFileSync(join(root, 'scripts', 'shell-template.html'), 'utf8');
 const hash = createHash('sha256').update(gameJs).digest('hex').slice(0, 12);
+const PART_SIZE = 32768;
+const gameBytes = Buffer.from(gameJs, 'utf8');
+const count = Math.ceil(gameBytes.length / PART_SIZE);
+const partsRoot = join(outDir, 'parts');
+try { rmSync(partsRoot, { recursive: true }); } catch {}
+const hashDir = join(partsRoot, hash);
+mkdirSync(hashDir, { recursive: true });
+const sizes = [];
+for (let i = 0; i < count; i++) {
+  const chunk = gameBytes.subarray(i * PART_SIZE, (i + 1) * PART_SIZE);
+  writeFileSync(join(hashDir, `p${String(i).padStart(3, '0')}`), chunk);
+  sizes.push(chunk.length);
+}
+shell = shell.replace('__PART_COUNT__', String(count));
+shell = shell.replace('__PART_SIZES__', JSON.stringify(sizes));
+shell = shell.replace('__TOTAL_BYTES__', String(gameBytes.length));
 shell = shell.replace('__GAME_HASH__', hash);
 writeFileSync(join(outDir, 'index.html'), shell);
 
@@ -118,6 +136,6 @@ ${jsEsc}
 const outPath = join(outDir, 'neon-strike.html');
 writeFileSync(outPath, html);
 
-console.log(`✔ Built dist/game.js (${(gameJs.length / 1024 / 1024).toFixed(2)} MB, ?v=${hash})`);
-console.log(`✔ Built dist/index.html loader shell (${(shell.length / 1024).toFixed(1)} KB)`);
+console.log(`✔ Built dist/game.js (${(gameJs.length / 1024 / 1024).toFixed(2)} MB, hash=${hash})`);
+console.log(`✔ Built dist/index.html loader shell (${(shell.length / 1024).toFixed(1)} KB) + ${count} parts (32KB each)`);
 console.log(`✔ Built dist/neon-strike.html single-file (${(html.length / 1024 / 1024).toFixed(2)} MB)`);
